@@ -24,18 +24,16 @@
 // ============================================
 // Global State
 // ============================================
-enum SystemState {
-    STATE_INIT,
-    STATE_PREVIEW,
-    STATE_MENU,
-    STATE_RECORDING,
-    STATE_PLAYBACK,
-    STATE_CONFIG,
-    STATE_WIFI_SYNC,
-    STATE_ERROR
-};
+#define STATE_INIT      0
+#define STATE_PREVIEW   1
+#define STATE_MENU      2
+#define STATE_RECORDING 3
+#define STATE_PLAYBACK  4
+#define STATE_CONFIG    5
+#define STATE_WIFI_SYNC 6
+#define STATE_ERROR     7
 
-volatile SystemState currentState = STATE_INIT;
+volatile int currentState = STATE_INIT;
 volatile bool shutterPressed = false;
 
 // Task Handles

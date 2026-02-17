@@ -11,6 +11,7 @@ static File audio_file;
 // Audio buffer
 #define AUDIO_BUFFER_SIZE 1024
 static int16_t audio_buffer[AUDIO_BUFFER_SIZE];
+static uint32_t total_samples = 0;
 
 // WAV header structure
 struct WavHeader {
@@ -30,9 +31,10 @@ struct WavHeader {
 };
 
 bool audio_init() {
-    // Configure I2S for analog microphone input
+    // ESP32-S3 uses I2S PDM for analog microphone
+    // Configure I2S for PDM microphone input
     i2s_config_t i2s_config = {
-        .mode = (i2s_mode_t)(I2S_MODE_MASTER | I2S_MODE_RX | I2S_MODE_ADC_BUILT_IN),
+        .mode = (i2s_mode_t)(I2S_MODE_MASTER | I2S_MODE_RX | I2S_MODE_PDM),
         .sample_rate = AUDIO_SAMPLE_RATE,
         .bits_per_sample = I2S_BITS_PER_SAMPLE_16BIT,
         .channel_format = I2S_CHANNEL_FMT_ONLY_LEFT,
@@ -45,21 +47,30 @@ bool audio_init() {
         .fixed_mclk = 0
     };
 
+    // Pin configuration for PDM microphone
+    i2s_pin_config_t pin_config = {
+        .bck_io_num = I2S_PIN_NO_CHANGE,
+        .ws_io_num = MIC_PIN,  // CLK pin
+        .data_out_num = I2S_PIN_NO_CHANGE,
+        .data_in_num = MIC_PIN  // Data pin (same as CLK for analog MEMS)
+    };
+
     esp_err_t err = i2s_driver_install(I2S_NUM_0, &i2s_config, 0, NULL);
     if (err != ESP_OK) {
         Serial.printf("[AUDIO] I2S install failed: %d\n", err);
+        // Audio is optional, continue without it
         return false;
     }
 
-    // Configure ADC for microphone pin
-    err = i2s_set_adc_mode(ADC_UNIT_1, ADC1_CHANNEL_1);  // GPIO2
+    err = i2s_set_pin(I2S_NUM_0, &pin_config);
     if (err != ESP_OK) {
-        Serial.printf("[AUDIO] ADC mode failed: %d\n", err);
+        Serial.printf("[AUDIO] I2S pin config failed: %d\n", err);
+        i2s_driver_uninstall(I2S_NUM_0);
         return false;
     }
 
     audio_ready = true;
-    Serial.println("[AUDIO] Initialized OK");
+    Serial.println("[AUDIO] Initialized OK (PDM mode)");
     return true;
 }
 
@@ -81,35 +92,27 @@ void audio_start_recording(const char* filename) {
 
     audio_file.write((uint8_t*)&header, sizeof(header));
 
-    // Enable ADC
-    i2s_adc_enable(I2S_NUM_0);
-
+    total_samples = 0;
     recording = true;
     Serial.printf("[AUDIO] Recording started: %s\n", filename);
 }
 
 void audio_record_chunk() {
-    if (!recording) return;
+    if (!recording || !audio_ready) return;
 
     size_t bytes_read = 0;
     esp_err_t err = i2s_read(I2S_NUM_0, audio_buffer, sizeof(audio_buffer),
                              &bytes_read, pdMS_TO_TICKS(100));
 
     if (err == ESP_OK && bytes_read > 0) {
-        // Process samples (remove DC offset, scale)
-        for (int i = 0; i < bytes_read / 2; i++) {
-            // ADC values are 12-bit, scale to 16-bit
-            audio_buffer[i] = (audio_buffer[i] - 2048) << 4;
-        }
-
         audio_file.write((uint8_t*)audio_buffer, bytes_read);
+        total_samples += bytes_read / 2;
     }
 }
 
 void audio_stop_recording() {
     if (!recording) return;
 
-    i2s_adc_disable(I2S_NUM_0);
     recording = false;
 
     // Update WAV header with actual sizes
@@ -126,7 +129,8 @@ void audio_stop_recording() {
     audio_file.write((uint8_t*)&data_size, 4);
 
     audio_file.close();
-    Serial.printf("[AUDIO] Recording stopped. Size: %d bytes\n", file_size);
+    Serial.printf("[AUDIO] Recording stopped. Samples: %d, Size: %d bytes\n",
+                  total_samples, file_size);
 }
 
 bool audio_is_recording() {

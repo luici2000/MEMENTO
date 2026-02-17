@@ -3,25 +3,9 @@
 #include <Adafruit_GFX.h>
 #include <Adafruit_ST7789.h>
 #include <SPI.h>
-#include "esp_jpg_decode.h"
 
 static Adafruit_ST7789* tft = NULL;
 static SPIClass* spi = NULL;
-
-// JPEG decode callback for preview
-typedef struct {
-    Adafruit_ST7789* tft;
-    int x_offset;
-    int y_offset;
-    int max_width;
-    int max_height;
-} jpg_decode_ctx_t;
-
-static bool jpg_output(int16_t x, int16_t y, uint16_t w, uint16_t h, uint16_t* data) {
-    // This is called by the JPEG decoder to output pixel blocks
-    // For now, we'll use a simpler approach
-    return true;
-}
 
 bool display_init() {
     // Initialize SPI

@@ -4,6 +4,7 @@
 #include "camera.h"
 #include "audio.h"
 #include <ArduinoJson.h>
+#include <SD.h>
 
 static bool active = false;
 static char session_path[128];

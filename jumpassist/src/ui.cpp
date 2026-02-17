@@ -6,13 +6,18 @@
 #include <Adafruit_AW9523.h>
 #include <Wire.h>
 
+// System states - must match main.cpp enum
+#define STATE_INIT      0
+#define STATE_PREVIEW   1
+#define STATE_MENU      2
+#define STATE_RECORDING 3
+#define STATE_PLAYBACK  4
+#define STATE_CONFIG    5
+#define STATE_WIFI_SYNC 6
+#define STATE_ERROR     7
+
 // External state from main.cpp
 extern volatile int currentState;
-extern const int STATE_PREVIEW;
-extern const int STATE_MENU;
-extern const int STATE_RECORDING;
-extern const int STATE_CONFIG;
-extern const int STATE_WIFI_SYNC;
 
 static Adafruit_AW9523 aw;
 static bool aw_ready = false;
@@ -68,98 +73,78 @@ void ui_handle_buttons() {
     if (now - last_button_time < DEBOUNCE_MS) return;
 
     // Handle based on current state
-    switch (currentState) {
-        case STATE_PREVIEW:
-            if (btn_select) {
-                last_button_time = now;
-                currentState = STATE_MENU;
-                display_menu(selected_item);
+    if (currentState == STATE_PREVIEW) {
+        if (btn_select) {
+            last_button_time = now;
+            currentState = STATE_MENU;
+            display_menu(selected_item);
+        }
+    }
+    else if (currentState == STATE_MENU) {
+        if (btn_up) {
+            last_button_time = now;
+            if (selected_item > 0) {
+                selected_item = (MenuItem)(selected_item - 1);
+            } else {
+                selected_item = (MenuItem)(MENU_COUNT - 1);
             }
-            break;
-
-        case STATE_MENU:
-            if (btn_up) {
-                last_button_time = now;
-                if (selected_item > 0) {
-                    selected_item = (MenuItem)(selected_item - 1);
-                } else {
-                    selected_item = (MenuItem)(MENU_COUNT - 1);
-                }
-                display_menu(selected_item);
+            display_menu(selected_item);
+        }
+        else if (btn_down) {
+            last_button_time = now;
+            selected_item = (MenuItem)((selected_item + 1) % MENU_COUNT);
+            display_menu(selected_item);
+        }
+        else if (btn_ok) {
+            last_button_time = now;
+            if (selected_item == MENU_RECORD) {
+                ui_toggle_recording();
             }
-            else if (btn_down) {
-                last_button_time = now;
-                selected_item = (MenuItem)((selected_item + 1) % MENU_COUNT);
-                display_menu(selected_item);
+            else if (selected_item == MENU_CONFIG) {
+                currentState = STATE_CONFIG;
+                display_config();
             }
-            else if (btn_ok) {
-                last_button_time = now;
-                switch (selected_item) {
-                    case MENU_RECORD:
-                        ui_toggle_recording();
-                        break;
-                    case MENU_CONFIG:
-                        currentState = STATE_CONFIG;
-                        display_config();
-                        break;
-                    case MENU_WIFI:
-                        currentState = STATE_WIFI_SYNC;
-                        // TODO: show WiFi screen
-                        break;
-                    default:
-                        break;
-                }
+            else if (selected_item == MENU_WIFI) {
+                currentState = STATE_WIFI_SYNC;
+                // TODO: show WiFi screen
             }
-            else if (btn_select) {
-                last_button_time = now;
-                currentState = STATE_PREVIEW;
-                display_clear();
-            }
-            break;
-
-        case STATE_RECORDING:
-            // During recording, only shutter stops (handled in main)
-            // Select shows quick menu overlay
-            break;
-
-        case STATE_CONFIG:
-            if (btn_select || btn_ok) {
-                last_button_time = now;
-                currentState = STATE_MENU;
-                display_menu(selected_item);
-            }
-            break;
-
-        default:
-            break;
+        }
+        else if (btn_select) {
+            last_button_time = now;
+            currentState = STATE_PREVIEW;
+            display_clear();
+        }
+    }
+    else if (currentState == STATE_RECORDING) {
+        // During recording, only shutter stops (handled in main)
+        // Select shows quick menu overlay
+    }
+    else if (currentState == STATE_CONFIG) {
+        if (btn_select || btn_ok) {
+            last_button_time = now;
+            currentState = STATE_MENU;
+            display_menu(selected_item);
+        }
     }
 }
 
 void ui_update_display() {
-    switch (currentState) {
-        case STATE_PREVIEW: {
-            camera_fb_t* fb = camera_get_frame();
-            if (fb) {
-                display_preview(fb->buf, fb->len);
-                camera_return_frame(fb);
-            }
-            break;
+    if (currentState == STATE_PREVIEW) {
+        camera_fb_t* fb = camera_get_frame();
+        if (fb) {
+            display_preview(fb->buf, fb->len);
+            camera_return_frame(fb);
         }
-
-        case STATE_RECORDING: {
-            camera_fb_t* fb = camera_get_frame();
-            if (fb) {
-                display_preview(fb->buf, fb->len);
-                camera_return_frame(fb);
-            }
-            display_recording_overlay(recorder_get_duration_ms());
-            break;
-        }
-
-        default:
-            // Other states handle their own display updates
-            break;
     }
+    else if (currentState == STATE_RECORDING) {
+        camera_fb_t* fb = camera_get_frame();
+        if (fb) {
+            display_preview(fb->buf, fb->len);
+            camera_return_frame(fb);
+        }
+        display_recording_overlay(recorder_get_duration_ms());
+    }
+    // Other states handle their own display updates
 }
 
 void ui_toggle_recording() {

@@ -2,15 +2,17 @@
 #include "config.h"
 #include "storage.h"
 #include <WiFi.h>
-#include <ESPAsyncWebServer.h>
+#include <WiFiClient.h>
+#include <WiFiAP.h>
 #include <SD.h>
 
-static AsyncWebServer server(80);
+// Simple web server implementation
+static WiFiServer server(80);
 static bool server_running = false;
 static String ip_address = "";
 
 // HTML template for file browser
-const char INDEX_HTML[] PROGMEM = R"rawliteral(
+const char INDEX_HTML[] = R"rawliteral(
 <!DOCTYPE html>
 <html>
 <head>
@@ -24,33 +26,34 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
         .files { display: flex; flex-wrap: wrap; gap: 10px; }
         .file { background: #0f3460; padding: 8px 15px; border-radius: 5px; text-decoration: none; color: #fff; }
         .file:hover { background: #00d4ff; color: #000; }
-        .download-all { background: #00d4ff; color: #000; padding: 10px 20px; border: none; border-radius: 5px; cursor: pointer; font-size: 16px; }
         .stats { color: #888; font-size: 14px; margin-top: 10px; }
     </style>
 </head>
 <body>
     <h1>JumpAssist</h1>
     <p>Pferdesprung-Analyse System</p>
-    <div id="sessions"></div>
+    <p>WiFi IP: )rawliteral";
+
+const char INDEX_HTML_END[] = R"rawliteral(</p>
+    <h2>Sessions</h2>
+    <div id="sessions">Loading...</div>
     <script>
         async function loadSessions() {
             const res = await fetch('/api/sessions');
             const sessions = await res.json();
             const container = document.getElementById('sessions');
             container.innerHTML = '';
-
+            if (sessions.length === 0) {
+                container.innerHTML = '<p>No sessions found.</p>';
+                return;
+            }
             for (const session of sessions) {
                 const div = document.createElement('div');
                 div.className = 'session';
-                div.innerHTML = `
-                    <h3>${session.name}</h3>
-                    <div class="files">
-                        ${session.files.map(f => `<a class="file" href="/download${session.path}/${f}">${f}</a>`).join('')}
-                    </div>
-                    <div class="stats">
-                        ${session.meta ? `Duration: ${(session.meta.duration_ms/1000).toFixed(1)}s | Frames: ${session.meta.video_frames} | FPS: ${session.meta.actual_fps?.toFixed(1) || 'N/A'}` : ''}
-                    </div>
-                `;
+                div.innerHTML = '<h3>' + session.name + '</h3>' +
+                    '<div class="files">' +
+                    session.files.map(f => '<a class="file" href="/download' + session.path + '/' + f + '">' + f + '</a>').join('') +
+                    '</div>';
                 container.appendChild(div);
             }
         }
@@ -60,22 +63,43 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
 </html>
 )rawliteral";
 
-bool webserver_init() {
-    // Start WiFi Access Point
-    WiFi.mode(WIFI_AP);
-    WiFi.softAP(WIFI_SSID, WIFI_PASSWORD);
+void handleClient(WiFiClient& client) {
+    String request = "";
+    unsigned long timeout = millis() + 3000;
 
-    ip_address = WiFi.softAPIP().toString();
-    Serial.printf("[WIFI] AP started: %s\n", WIFI_SSID);
-    Serial.printf("[WIFI] IP: %s\n", ip_address.c_str());
+    while (client.connected() && millis() < timeout) {
+        if (client.available()) {
+            char c = client.read();
+            request += c;
+            if (request.endsWith("\r\n\r\n")) break;
+        }
+    }
 
-    // Serve index page
-    server.on("/", HTTP_GET, [](AsyncWebServerRequest *request) {
-        request->send_P(200, "text/html", INDEX_HTML);
-    });
+    if (request.length() == 0) {
+        client.stop();
+        return;
+    }
 
-    // API: List sessions
-    server.on("/api/sessions", HTTP_GET, [](AsyncWebServerRequest *request) {
+    // Parse request line
+    int space1 = request.indexOf(' ');
+    int space2 = request.indexOf(' ', space1 + 1);
+    String method = request.substring(0, space1);
+    String path = request.substring(space1 + 1, space2);
+
+    Serial.printf("[WEB] %s %s\n", method.c_str(), path.c_str());
+
+    if (path == "/" || path == "/index.html") {
+        // Serve index page
+        client.println("HTTP/1.1 200 OK");
+        client.println("Content-Type: text/html");
+        client.println("Connection: close");
+        client.println();
+        client.print(INDEX_HTML);
+        client.print(ip_address);
+        client.print(INDEX_HTML_END);
+    }
+    else if (path == "/api/sessions") {
+        // List sessions as JSON
         String json = "[";
         File root = SD.open(SESSION_PATH);
         bool first = true;
@@ -91,7 +115,6 @@ bool webserver_init() {
                     json += "\"path\":\"" + String(SESSION_PATH) + "/" + String(session.name()) + "\",";
                     json += "\"files\":[";
 
-                    // List files in session
                     bool firstFile = true;
                     File file;
                     while ((file = session.openNextFile())) {
@@ -100,60 +123,90 @@ bool webserver_init() {
                         json += "\"" + String(file.name()) + "\"";
                         file.close();
                     }
-                    json += "],";
-
-                    // Try to read meta.json
-                    String metaPath = String(SESSION_PATH) + "/" + String(session.name()) + "/meta.json";
-                    File meta = SD.open(metaPath);
-                    if (meta) {
-                        json += "\"meta\":";
-                        while (meta.available()) {
-                            json += (char)meta.read();
-                        }
-                        meta.close();
-                    } else {
-                        json += "\"meta\":null";
-                    }
-                    json += "}";
+                    json += "]}";
                 }
                 session.close();
             }
             root.close();
         }
-
         json += "]";
-        request->send(200, "application/json", json);
-    });
 
-    // Download files
-    server.on("/download/*", HTTP_GET, [](AsyncWebServerRequest *request) {
-        String path = request->url().substring(9);  // Remove "/download"
-        if (!path.startsWith("/")) path = "/" + path;
+        client.println("HTTP/1.1 200 OK");
+        client.println("Content-Type: application/json");
+        client.println("Connection: close");
+        client.println();
+        client.print(json);
+    }
+    else if (path.startsWith("/download/")) {
+        // Serve file from SD card
+        String filePath = path.substring(9);  // Remove "/download"
+        if (SD.exists(filePath)) {
+            File file = SD.open(filePath);
+            if (file && !file.isDirectory()) {
+                client.println("HTTP/1.1 200 OK");
+                client.println("Content-Type: application/octet-stream");
+                client.printf("Content-Length: %d\r\n", file.size());
+                client.println("Connection: close");
+                client.println();
 
-        if (SD.exists(path)) {
-            request->send(SD, path, "application/octet-stream");
-        } else {
-            request->send(404, "text/plain", "File not found");
-        }
-    });
-
-    // Delete session
-    server.on("/api/delete", HTTP_POST, [](AsyncWebServerRequest *request) {
-        if (request->hasParam("path", true)) {
-            String path = request->getParam("path", true)->value();
-            if (storage_delete_session(path.c_str())) {
-                request->send(200, "application/json", "{\"success\":true}");
+                uint8_t buf[1024];
+                while (file.available()) {
+                    int len = file.read(buf, sizeof(buf));
+                    client.write(buf, len);
+                }
+                file.close();
             } else {
-                request->send(500, "application/json", "{\"success\":false}");
+                client.println("HTTP/1.1 500 Error");
+                client.println("Connection: close");
+                client.println();
             }
         } else {
-            request->send(400, "application/json", "{\"error\":\"Missing path\"}");
+            client.println("HTTP/1.1 404 Not Found");
+            client.println("Connection: close");
+            client.println();
+            client.println("File not found");
         }
-    });
+    }
+    else {
+        client.println("HTTP/1.1 404 Not Found");
+        client.println("Connection: close");
+        client.println();
+    }
+
+    client.stop();
+}
+
+bool webserver_init() {
+    // Start WiFi Access Point
+    WiFi.mode(WIFI_AP);
+    WiFi.softAP(WIFI_SSID, WIFI_PASSWORD);
+
+    ip_address = WiFi.softAPIP().toString();
+    Serial.printf("[WIFI] AP started: %s\n", WIFI_SSID);
+    Serial.printf("[WIFI] IP: %s\n", ip_address.c_str());
 
     server.begin();
     server_running = true;
     Serial.println("[WEB] Server started on port 80");
+
+    // Start background task to handle clients
+    xTaskCreatePinnedToCore(
+        [](void* param) {
+            while (true) {
+                WiFiClient client = server.available();
+                if (client) {
+                    handleClient(client);
+                }
+                vTaskDelay(pdMS_TO_TICKS(10));
+            }
+        },
+        "WebServer",
+        8192,
+        NULL,
+        1,
+        NULL,
+        0
+    );
 
     return true;
 }
@@ -167,7 +220,7 @@ void webserver_start() {
 
 void webserver_stop() {
     if (server_running) {
-        server.end();
+        server.stop();
         server_running = false;
     }
 }
